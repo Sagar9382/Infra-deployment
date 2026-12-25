@@ -1,0 +1,206 @@
+
+trigger:
+  branches:
+    include:
+      - feature/*
+      - main
+
+pool:
+  name: my-pool
+
+variables:
+  terraformVersion: '1.17.3'
+  workingDirectory: '$(System.DefaultWorkingDirectory)/Environment/dev'
+
+stages:
+
+# =================================
+# STAGE 1: TERRAFORM BUILD
+# =================================
+
+- stage: Build
+  displayName: Terraform Validation
+
+  jobs:
+
+  # JOB 1: TERRAFORM INSTALL
+
+  - job: TerraformInstall
+    displayName: Terraform Install
+
+    steps:
+    - checkout: self
+
+    - task: TerraformInstaller@1
+      displayName: Install Terraform
+      inputs:
+        terraformVersion: $(terraformVersion)
+
+    - script: terraform version
+      displayName: Verify Terraform
+
+
+  # JOB 2: TERRAFORM INIT
+
+  - job: TerraformInit
+    displayName: Terraform Init
+    dependsOn: TerraformInstall
+
+    steps:
+    - checkout: self
+
+    - task: TerraformInstaller@1
+      inputs:
+        terraformVersion: $(terraformVersion)
+
+    - task: TerraformTask@5
+      displayName: Terraform Init
+      inputs:
+        provider: azurerm
+        command: init
+        workingDirectory: $(workingDirectory)
+        backendServiceArm: my-connection
+        backendAzureRmOverrideSubscriptionID: 'bf66629a-3402-4d79-b2a7-43b0ba39176a'
+        backendAzureRmResourceGroupName: rg-state
+        backendAzureRmStorageAccountName: storagestate
+        backendAzureRmContainerName: containerstate
+        backendAzureRmKey: dev.tfstate
+
+
+  # JOB 3: TERRAFORM VALIDATE
+
+  - job: TerraformValidate
+    displayName: Terraform Validate
+    dependsOn: TerraformInit
+
+    steps:
+    - checkout: self
+
+    - task: TerraformInstaller@1
+      inputs:
+        terraformVersion: $(terraformVersion)
+
+    - task: TerraformTask@5
+      displayName: Terraform Init
+      inputs:
+        provider: azurerm
+        command: init
+        workingDirectory: $(workingDirectory)
+        backendServiceArm: my-connection
+        backendAzureRmOverrideSubscriptionID: 'bf66629a-3402-4d79-b2a7-43b0ba39176a'
+        backendAzureRmResourceGroupName: rg-state
+        backendAzureRmStorageAccountName: storagestate
+        backendAzureRmContainerName: containerstate
+        backendAzureRmKey: dev.tfstate
+
+    - task: TerraformTask@5
+      displayName: Terraform Validate
+      inputs:
+        provider: azurerm
+        command: validate
+        workingDirectory: $(workingDirectory)
+
+
+  # JOB 4: TERRAFORM PLAN
+
+  - job: TerraformPlan
+    displayName: Terraform Plan
+    dependsOn: TerraformValidate
+
+    steps:
+    - checkout: self
+
+    - task: TerraformInstaller@1
+      inputs:
+        terraformVersion: $(terraformVersion)
+
+    - task: TerraformTask@5
+      displayName: Terraform Init
+      inputs:
+        provider: azurerm
+        command: init
+        workingDirectory: $(workingDirectory)
+        backendServiceArm: my-connection
+        backendAzureRmOverrideSubscriptionID: 'bf66629a-3402-4d79-b2a7-43b0ba39176a'
+        backendAzureRmResourceGroupName: rg-state
+        backendAzureRmStorageAccountName: storagestate
+        backendAzureRmContainerName: containerstate
+        backendAzureRmKey: dev.tfstate
+
+    - task: TerraformTask@5
+      displayName: Terraform Plan
+      inputs:
+        provider: azurerm
+        command: plan
+        workingDirectory: $(workingDirectory)
+        environmentServiceNameAzureRM: my-connection
+        environmentAzureRmOverrideSubscriptionID: 'bf66629a-3402-4d79-b2a7-43b0ba39176a'
+        commandOptions: '-input=false -out=$(Build.ArtifactStagingDirectory)/tfplan'
+      env:
+        TF_VAR_vm_admin_password: $(vm_admin_password)
+
+    - task: PublishPipelineArtifact@1
+      displayName: Publish Terraform Plan
+      inputs:
+        targetPath: '$(Build.ArtifactStagingDirectory)/tfplan'
+        artifact: terraform-plan
+        publishLocation: pipeline
+
+
+# =================================
+# STAGE 2: TERRAFORM DEPLOYMENT
+# =================================
+
+- stage: Deploy
+  displayName: Terraform Deployment
+  dependsOn: Build
+
+  # Apply only from main branch
+  condition: succeeded()
+
+  jobs:
+
+  - deployment: TerraformApply
+    displayName: Terraform Apply
+    environment: dev
+
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - checkout: self
+
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(terraformVersion)
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download Terraform Plan
+            inputs:
+              buildType: current
+              artifactName: terraform-plan
+              targetPath: '$(Pipeline.Workspace)/terraform-plan'
+
+          - task: TerraformTask@5
+            displayName: Terraform Init
+            inputs:
+              provider: azurerm
+              command: init
+              workingDirectory: $(workingDirectory)
+              backendServiceArm: my-connection
+              backendAzureRmOverrideSubscriptionID: 'bf66629a-3402-4d79-b2a7-43b0ba39176a'
+              backendAzureRmResourceGroupName: rg-state
+              backendAzureRmStorageAccountName: storagestate
+              backendAzureRmContainerName: containerstate
+              backendAzureRmKey: dev.tfstate
+
+          - task: TerraformTask@5
+            displayName: Terraform Apply
+            inputs:
+              provider: azurerm
+              command: apply
+              workingDirectory: $(workingDirectory)
+              environmentServiceNameAzureRM: my-connection
+              environmentAzureRmOverrideSubscriptionID: 'bf66629a-3402-4d79-b2a7-43b0ba39176a'
+              commandOptions: '$(Pipeline.Workspace)/terraform-plan/tfplan'
